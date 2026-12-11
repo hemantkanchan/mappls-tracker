@@ -1,0 +1,292 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+<title>Fleet Tracker</title>
+<link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css" />
+<style>
+  :root {
+    --bg: #0f1419; --panel: #161d26; --line: #24303d;
+    --text: #e6edf3; --muted: #8b9bad; --live: #3fb950; --stale: #6e7b8b;
+    --warn: #d29922; --accent: #58a6ff;
+  }
+  * { box-sizing: border-box; }
+  html, body { margin: 0; height: 100%; }
+  body {
+    background: var(--bg); color: var(--text); font: 14px/1.45 -apple-system, "Segoe UI", Roboto, sans-serif;
+    display: grid; grid-template-columns: 320px 1fr; grid-template-rows: 52px 1fr 120px;
+    grid-template-areas: "head head" "side map" "side events"; height: 100vh;
+  }
+  header {
+    grid-area: head; display: flex; align-items: center; gap: 14px;
+    padding: 0 18px; border-bottom: 1px solid var(--line); background: var(--panel);
+  }
+  header h1 { font-size: 15px; margin: 0; font-weight: 600; letter-spacing: .2px; }
+  .pill { font-size: 11px; padding: 3px 9px; border-radius: 20px; background: #1f2937; color: var(--muted); }
+  .pill.on { background: rgba(63,185,80,.15); color: var(--live); }
+  .pill.off { background: rgba(210,153,34,.15); color: var(--warn); }
+  aside {
+    grid-area: side; border-right: 1px solid var(--line); background: var(--panel);
+    overflow-y: auto; padding: 10px;
+  }
+  .dev {
+    padding: 10px 12px; border-radius: 8px; cursor: pointer; margin-bottom: 6px;
+    border: 1px solid transparent; transition: background .12s;
+  }
+  .dev:hover { background: #1c2530; }
+  .dev.active { background: #1c2b3d; border-color: var(--accent); }
+  .dev .row1 { display: flex; justify-content: space-between; align-items: center; gap: 8px; }
+  .dev .name { font-weight: 600; }
+  .dot { width: 8px; height: 8px; border-radius: 50%; flex: 0 0 auto; }
+  .dot.live { background: var(--live); box-shadow: 0 0 8px var(--live); }
+  .dot.stale { background: var(--stale); }
+  .dev .meta { color: var(--muted); font-size: 12px; margin-top: 3px; }
+  .src { font-size: 10px; text-transform: uppercase; letter-spacing: .6px; padding: 1px 6px; border-radius: 4px; background: #22303f; color: var(--muted); }
+  .src.sms { background: rgba(210,153,34,.18); color: var(--warn); }
+  #map { grid-area: map; }
+  .events { grid-area: events; border-top: 1px solid var(--line); background: var(--panel); overflow-y: auto; padding: 8px 14px; }
+  .events h2 { font-size: 11px; text-transform: uppercase; letter-spacing: .8px; color: var(--muted); margin: 4px 0 6px; }
+  .ev { font-size: 12.5px; padding: 3px 0; border-bottom: 1px solid rgba(36,48,61,.5); color: #c9d5e1; }
+  .ev .t { color: var(--muted); font-variant-numeric: tabular-nums; margin-right: 8px; }
+  .ev.enter { color: #7ee787; } .ev.exit { color: #ffa198; }
+  footer { position: fixed; right: 10px; bottom: 4px; font-size: 10px; color: #4b5a6b; z-index: 999; }
+  .empty { color: var(--muted); font-size: 12.5px; padding: 10px; }
+  @media (max-width: 760px) {
+    body { grid-template-columns: 1fr; grid-template-rows: 52px 46vh 1fr 110px;
+           grid-template-areas: "head" "map" "side" "events"; }
+  }
+</style>
+</head>
+<body>
+<header>
+  <h1>Fleet Tracker</h1>
+  <span class="pill" id="socketPill">connecting…</span>
+  <span class="pill" id="mapPill">OpenStreetMap</span>
+  <span class="pill" id="countPill">0 vehicles</span>
+</header>
+
+<aside id="devices"><div class="empty">No devices yet. Enrol one from the Android app.</div></aside>
+<div id="map"></div>
+<div class="events">
+  <h2>Events</h2>
+  <div id="eventList"></div>
+</div>
+<footer id="stamp">build 2026-12-11.1</footer>
+
+<script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js"></script>
+<script>
+/* ------------------------------------------------------------------ map */
+async function loadMapProvider() {
+  try {
+    const response = await fetch('/api/map/config');
+    const config = await response.json();
+
+    if (!config.enabled) {
+      document.getElementById('mapPill').textContent = 'OpenStreetMap';
+      return;
+    }
+
+    const apiKey = String(config.apiKey || '').trim();
+    const scriptUrl = String(config.scriptUrl || '').trim();
+    const placeholder = value => !value || value.startsWith('YOUR_');
+
+    if (placeholder(apiKey) || placeholder(scriptUrl)) {
+      console.warn('Mappls is enabled but configuration placeholders have not been replaced.');
+      document.getElementById('mapPill').textContent = 'Mappls setup pending';
+      document.getElementById('mapPill').className = 'pill off';
+      return;
+    }
+
+    const resolvedUrl = scriptUrl.replaceAll('{apiKey}', encodeURIComponent(apiKey));
+    await new Promise((resolve, reject) => {
+      const script = document.createElement('script');
+      script.src = resolvedUrl;
+      script.async = true;
+      script.onload = resolve;
+      script.onerror = () => reject(new Error('Unable to load the Mappls Maps JS SDK'));
+      document.head.appendChild(script);
+    });
+
+    document.getElementById('mapPill').textContent = 'Mappls SDK';
+  } catch (error) {
+    console.warn(error);
+    document.getElementById('mapPill').textContent = 'OpenStreetMap fallback';
+  }
+}
+
+loadMapProvider();
+
+const map = L.map('map', { zoomControl: true }).setView([12.9716, 77.5946], 12);
+L.tileLayer('https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png', {
+  maxZoom: 19, attribution: '&copy; OpenStreetMap contributors'
+}).addTo(map);
+
+const markers = new Map();   // deviceId -> L.Marker
+const trailLayer = L.layerGroup().addTo(map);
+let selected = null;
+
+const devicesEl = document.getElementById('devices');
+const eventEl = document.getElementById('eventList');
+const socketPill = document.getElementById('socketPill');
+const countPill = document.getElementById('countPill');
+
+/* ------------------------------------------------------------------ helpers */
+const ageText = s => {
+  if (s == null) return 'never reported';
+  if (s < 60) return `${s}s ago`;
+  if (s < 3600) return `${Math.floor(s / 60)} min ago`;
+  if (s < 86400) return `${Math.floor(s / 3600)} h ago`;
+  return `${Math.floor(s / 86400)} d ago`;
+};
+
+const timeText = ms => new Date(ms).toLocaleTimeString('en-IN', { hour12: false });
+
+/* ------------------------------------------------------------------ devices */
+async function loadDevices() {
+  let data;
+  try {
+    const res = await fetch('/api/devices');
+    data = await res.json();
+  } catch { return; }
+
+  countPill.textContent = `${data.devices.length} vehicle${data.devices.length === 1 ? '' : 's'}`;
+
+  if (!data.devices.length) {
+    devicesEl.innerHTML = '<div class="empty">No devices yet. Enrol one from the Android app.</div>';
+    return;
+  }
+
+  devicesEl.innerHTML = '';
+  for (const d of data.devices) {
+    const el = document.createElement('div');
+    el.className = 'dev' + (selected === d.deviceId ? ' active' : '');
+    el.innerHTML = `
+      <div class="row1">
+        <span class="name">${escapeHtml(d.name)}</span>
+        <span class="dot ${d.stale ? 'stale' : 'live'}"></span>
+      </div>
+      <div class="meta">
+        ${d.stale ? 'Offline · last seen ' : 'Live · '}${ageText(d.ageSec)}
+        ${d.src ? `<span class="src ${d.src}">${d.src}</span>` : ''}
+      </div>`;
+    el.onclick = () => { selected = d.deviceId; drawTrail(d.deviceId); loadDevices(); };
+    devicesEl.appendChild(el);
+
+    if (d.lat != null && d.lon != null) upsertMarker(d);
+  }
+}
+
+function upsertMarker(d) {
+  const pos = [d.lat, d.lon];
+  const stale = d.stale;
+  const style = {
+    radius: 7,
+    color: stale ? '#6e7b8b' : '#3fb950',
+    weight: 2,
+    fillColor: stale ? '#39424e' : '#3fb950',
+    fillOpacity: stale ? .55 : .95
+  };
+
+  if (markers.has(d.deviceId)) {
+    const m = markers.get(d.deviceId);
+    m.setLatLng(pos);
+    m.setStyle(style);
+    m.setPopupContent(popupHtml(d));
+  } else {
+    const m = L.circleMarker(pos, style).addTo(map);
+    m.bindPopup(popupHtml(d));
+    m.on('click', () => { selected = d.deviceId; drawTrail(d.deviceId); loadDevices(); });
+    markers.set(d.deviceId, m);
+  }
+}
+
+function popupHtml(d) {
+  return `<strong>${escapeHtml(d.name)}</strong><br>
+    ${d.stale ? 'Offline' : 'Live'} · ${ageText(d.ageSec)}<br>
+    ${d.speed != null ? d.speed.toFixed(0) + ' km/h<br>' : ''}
+    <span style="color:#8b9bad">${d.lat.toFixed(5)}, ${d.lon.toFixed(5)}</span>`;
+}
+
+/* ------------------------------------------------------------------ trail */
+async function drawTrail(deviceId) {
+  trailLayer.clearLayers();
+  let data;
+  try {
+    const res = await fetch(`/api/devices/${encodeURIComponent(deviceId)}/trail?minutes=180`);
+    data = await res.json();
+  } catch { return; }
+
+  for (const seg of data.segments) {
+    if (seg.points.length < 2) continue;
+    const latlngs = seg.points.map(p => [p.lat, p.lon]);
+
+    // A segment that follows an outage is dashed and labelled, never drawn as a
+    // straight solid line pretending the vehicle was tracked across the gap.
+    const line = L.polyline(latlngs, {
+      color: seg.precededByGap ? '#d29922' : '#58a6ff',
+      weight: 4,
+      opacity: .85,
+      dashArray: seg.precededByGap ? '6 10' : null
+    }).addTo(trailLayer);
+
+    if (seg.precededByGap) {
+      const first = seg.points[0];
+      line.bindTooltip(
+        `No data until ${timeText(first.ts)} — gap in tracking`,
+        { permanent: false, direction: 'top' }
+      );
+    }
+  }
+
+  const all = data.segments.flatMap(s => s.points);
+  if (all.length) map.fitBounds(all.map(p => [p.lat, p.lon]), { padding: [40, 40], maxZoom: 16 });
+}
+
+/* ------------------------------------------------------------------ events */
+async function loadEvents() {
+  try {
+    const res = await fetch('/api/events?limit=40');
+    const events = await res.json();
+    if (!events.length) { eventEl.innerHTML = '<div class="empty">No events yet.</div>'; return; }
+    eventEl.innerHTML = events.map(e => `
+      <div class="ev ${e.type === 'geofence_enter' ? 'enter' : e.type === 'geofence_exit' ? 'exit' : ''}">
+        <span class="t">${timeText(e.ts)}</span>${escapeHtml(e.message)}
+      </div>`).join('');
+  } catch { /* leave the last list in place */ }
+}
+
+/* ------------------------------------------------------------------ socket */
+function connect() {
+  const proto = location.protocol === 'https:' ? 'wss' : 'ws';
+  const ws = new WebSocket(`${proto}://${location.host}/ws`);
+
+  ws.onopen = () => { socketPill.textContent = 'live feed'; socketPill.className = 'pill on'; };
+  ws.onclose = () => {
+    socketPill.textContent = 'reconnecting…'; socketPill.className = 'pill off';
+    setTimeout(connect, 3000);
+  };
+  ws.onerror = () => ws.close();
+
+  ws.onmessage = ev => {
+    let msg; try { msg = JSON.parse(ev.data); } catch { return; }
+    if (msg.type === 'fix') {
+      loadDevices();
+      if (msg.deviceId === selected) drawTrail(msg.deviceId);
+    } else {
+      loadEvents();
+    }
+  };
+}
+
+function escapeHtml(s) {
+  return String(s).replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+}
+
+loadDevices();
+loadEvents();
+connect();
+setInterval(loadDevices, 10000);   // staleness keeps moving even when nothing arrives
+</script>
+</body>
+</html>

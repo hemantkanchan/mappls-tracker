@@ -1,0 +1,12 @@
+bin/
+obj/
+*.db
+*.db-shm
+*.db-wal
+.gradle/
+local.properties
+.idea/
+build/
+*.iml
+*.apk
+*.jks
