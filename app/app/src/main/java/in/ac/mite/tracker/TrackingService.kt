@@ -1,4 +1,4 @@
-package in.ac.mite.tracker
+﻿package `in`.ac.mite.tracker
 
 import android.Manifest
 import android.app.Notification
@@ -15,6 +15,7 @@ import android.net.NetworkCapabilities
 import android.os.Build
 import android.os.IBinder
 import android.os.Looper
+import android.util.Log
 import androidx.core.app.NotificationCompat
 import androidx.core.content.ContextCompat
 import com.google.android.gms.location.FusedLocationProviderClient
@@ -43,6 +44,7 @@ class TrackingService : Service() {
 
     override fun onCreate() {
         super.onCreate()
+        Log.d(TAG, "TrackingService onCreate")
         prefs = Prefs(this)
         db = FixDb(this)
         fused = LocationServices.getFusedLocationProviderClient(this)
@@ -50,6 +52,7 @@ class TrackingService : Service() {
     }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
+        Log.d(TAG, "TrackingService onStartCommand")
         val notification = buildNotification(db.pendingCount())
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
             startForeground(
@@ -70,19 +73,22 @@ class TrackingService : Service() {
         if (ContextCompat.checkSelfPermission(this, Manifest.permission.ACCESS_FINE_LOCATION)
             != PackageManager.PERMISSION_GRANTED
         ) {
+            Log.w(TAG, "Location permission missing in requestUpdates")
             stopSelf()
             return
         }
 
+        Log.d(TAG, "Requesting location updates (interval: ${INTERVAL_MS}ms)")
         val request = LocationRequest.Builder(Priority.PRIORITY_HIGH_ACCURACY, INTERVAL_MS)
             .setMinUpdateIntervalMillis(INTERVAL_MS / 2)
-            .setMinUpdateDistanceMeters(25f)
+            .setMinUpdateDistanceMeters(0f)
             .setWaitForAccurateLocation(false)
             .build()
 
         try {
             fused.requestLocationUpdates(request, callback, Looper.getMainLooper())
         } catch (e: SecurityException) {
+            Log.e(TAG, "SecurityException requesting location updates", e)
             stopSelf()
         }
     }
@@ -93,9 +99,11 @@ class TrackingService : Service() {
         val bearing = if (location.hasBearing()) location.bearing else 0f
 
         db.insert(ts, location.latitude, location.longitude, speedKmh, bearing, location.accuracy)
+        Log.d(TAG, "Location fix buffered. speed=${speedKmh}km/h, acc=${location.accuracy}m, pending=${db.pendingCount()}")
 
         val online = isOnline()
         if (!online) {
+            Log.d(TAG, "Device offline. Attempting SMS fallback.")
             // Signal but no data: try the SMS path, rate-limited inside SmsFallback.
             SmsFallback.maybeSend(
                 this,
@@ -105,10 +113,11 @@ class TrackingService : Service() {
         }
 
         sinceFlush++
-        if (sinceFlush >= 5 || !online) {
+        if (sinceFlush >= GPSpoint || !online) {
             sinceFlush = 0
+            Log.d(TAG, "Enqueuing FlushWorker (online=$online, pending=${db.pendingCount()})")
             FlushWorker.enqueue(this)
-        }
+        } 
 
         updateNotification(db.pendingCount())
     }
@@ -117,10 +126,13 @@ class TrackingService : Service() {
         val cm = getSystemService(ConnectivityManager::class.java) ?: return false
         val network = cm.activeNetwork ?: return false
         val caps = cm.getNetworkCapabilities(network) ?: return false
-        return caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET)
+        val connected = caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET)
+        Log.d(TAG, "isOnline check: $connected")
+        return connected
     }
 
     override fun onDestroy() {
+        Log.d(TAG, "TrackingService onDestroy")
         try {
             fused.removeLocationUpdates(callback)
         } catch (e: Exception) {
@@ -174,8 +186,11 @@ class TrackingService : Service() {
     }
 
     companion object {
+        private const val TAG = "MapplsTracker.Service"
         private const val CHANNEL_ID = "tracking"
         private const val NOTIFICATION_ID = 1001
-        private const val INTERVAL_MS = 30_000L
+        private const val INTERVAL_MS = 5_000L
+
+        private const val GPSpoint = 1
     }
 }
