@@ -1,0 +1,62 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <title>Mappls Map Test</title>
+
+    <style>
+        html, body, #map {
+            margin: 0;
+            padding: 0;
+            width: 100%;
+            height: 100%;
+        }
+    </style>
+</head>
+
+<body>
+
+<div id="map"></div>
+
+<script>
+async function initMap() {
+    try {
+        const response = await fetch('/api/map/config');
+        const config = await response.json();
+
+        const script = document.createElement('script');
+
+        script.src = config.scriptUrl.replaceAll(
+            '{apiKey}',
+            encodeURIComponent(config.apiKey)
+        );
+
+        script.onload = function () {
+
+            const map = new mappls.Map('map', {
+                center: {
+                    lat: 12.88512,
+                    lng: 74.84900
+                },
+                zoom: 15
+            });
+
+            console.log("Mappls map initialised");
+        };
+
+        script.onerror = function () {
+            console.error("Mappls SDK loading failed");
+        };
+
+        document.head.appendChild(script);
+
+    } catch (error) {
+        console.error(error);
+    }
+}
+
+initMap();
+</script>
+
+</body>
+</html>
