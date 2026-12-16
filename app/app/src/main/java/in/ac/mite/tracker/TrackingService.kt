@@ -113,7 +113,7 @@ class TrackingService : Service() {
         }
 
         sinceFlush++
-        if (sinceFlush >= 1 || !online) {
+        if (sinceFlush >= GPSpoint || !online) {
             sinceFlush = 0
             Log.d(TAG, "Enqueuing FlushWorker (online=$online, pending=${db.pendingCount()})")
             FlushWorker.enqueue(this)
@@ -190,5 +190,7 @@ class TrackingService : Service() {
         private const val CHANNEL_ID = "tracking"
         private const val NOTIFICATION_ID = 1001
         private const val INTERVAL_MS = 5_000L
+
+        private const val GPSpoint = 1
     }
 }
