@@ -1,4 +1,4 @@
-package in.ac.mite.tracker
+﻿package `in`.ac.mite.tracker
 
 import android.Manifest
 import android.content.Intent
@@ -10,6 +10,7 @@ import android.os.Handler
 import android.os.Looper
 import android.os.PowerManager
 import android.provider.Settings
+import android.util.Log
 import android.widget.Button
 import android.widget.EditText
 import android.widget.TextView
@@ -38,6 +39,7 @@ class MainActivity : AppCompatActivity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        Log.d(TAG, "MainActivity onCreate")
         setContentView(R.layout.activity_main)
 
         prefs = Prefs(this)
@@ -58,6 +60,7 @@ class MainActivity : AppCompatActivity() {
         findViewById<Button>(R.id.btnStart).setOnClickListener { startTracking() }
         findViewById<Button>(R.id.btnStop).setOnClickListener { stopTracking() }
         findViewById<Button>(R.id.btnFlush).setOnClickListener {
+            Log.d(TAG, "Manual flush requested via UI button")
             FlushWorker.enqueue(this)
             toast("Upload queued")
         }
@@ -67,11 +70,13 @@ class MainActivity : AppCompatActivity() {
 
     override fun onResume() {
         super.onResume()
+        Log.d(TAG, "MainActivity onResume")
         handler.post(ticker)
     }
 
     override fun onPause() {
         super.onPause()
+        Log.d(TAG, "MainActivity onPause")
         handler.removeCallbacks(ticker)
     }
 
@@ -81,6 +86,7 @@ class MainActivity : AppCompatActivity() {
         val server = etServer.text.toString().trim().trimEnd('/')
         val name = etName.text.toString().trim()
 
+        Log.d(TAG, "Enroll initiated for server: $server, name: $name")
         if (!server.startsWith("http")) { toast("Server URL must start with http:// or https://"); return }
         if (name.isEmpty()) { toast("Enter a vehicle or driver name"); return }
 
@@ -94,20 +100,24 @@ class MainActivity : AppCompatActivity() {
                 prefs.token = result.token
                 prefs.deviceName = result.name
                 runOnUiThread {
+                    Log.d(TAG, "Enrollment successful")
                     toast("Enrolled as ${result.name}")
                     refreshStatus()
                 }
             } catch (e: Exception) {
+                Log.e(TAG, "Enrollment failed: ${e.message}")
                 runOnUiThread { toast("Enrol failed: ${e.message}") }
             }
         }.start()
     }
 
     private fun startTracking() {
+        Log.d(TAG, "Start tracking requested")
         if (!prefs.enrolled) { toast("Enrol this device first"); return }
         if (ContextCompat.checkSelfPermission(this, Manifest.permission.ACCESS_FINE_LOCATION)
             != PackageManager.PERMISSION_GRANTED
         ) {
+            Log.w(TAG, "Location permission missing when starting tracking")
             toast("Grant location permission first")
             askPermissions()
             return
@@ -122,6 +132,7 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun stopTracking() {
+        Log.d(TAG, "Stop tracking requested")
         stopService(Intent(this, TrackingService::class.java))
         prefs.tracking = false
         toast("Tracking stopped")
@@ -129,6 +140,7 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun askBatteryExemption() {
+        Log.d(TAG, "Battery exemption requested")
         val pm = getSystemService(PowerManager::class.java)
         if (pm != null && pm.isIgnoringBatteryOptimizations(packageName)) {
             toast("Already exempt from battery optimisation")
@@ -149,6 +161,7 @@ class MainActivity : AppCompatActivity() {
     // ------------------------------------------------------------------ permissions
 
     private fun askPermissions() {
+        Log.d(TAG, "Asking permissions")
         val wanted = mutableListOf(
             Manifest.permission.ACCESS_FINE_LOCATION,
             Manifest.permission.ACCESS_COARSE_LOCATION,
@@ -180,6 +193,7 @@ class MainActivity : AppCompatActivity() {
             == PackageManager.PERMISSION_GRANTED
         ) return
 
+        Log.d(TAG, "Asking background location permission")
         ActivityCompat.requestPermissions(
             this,
             arrayOf(Manifest.permission.ACCESS_BACKGROUND_LOCATION),
@@ -193,6 +207,7 @@ class MainActivity : AppCompatActivity() {
         grantResults: IntArray
     ) {
         super.onRequestPermissionsResult(requestCode, permissions, grantResults)
+        Log.d(TAG, "onRequestPermissionsResult: requestCode=$requestCode")
         if (requestCode == REQUEST_CODE) {
             val fineGranted = ContextCompat.checkSelfPermission(
                 this, Manifest.permission.ACCESS_FINE_LOCATION
@@ -236,6 +251,7 @@ class MainActivity : AppCompatActivity() {
     }
 
     companion object {
+        private const val TAG = "MapplsTracker.Main"
         private const val REQUEST_CODE = 2001
         private const val REQUEST_CODE_BACKGROUND = 2002
     }

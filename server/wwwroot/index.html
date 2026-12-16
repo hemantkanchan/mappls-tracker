@@ -115,16 +115,81 @@ async function loadMapProvider() {
   }
 }
 
-loadMapProvider();
+let map = null;
+let mapProvider = 'osm';
+let trailLayer = null;
 
-const map = L.map('map', { zoomControl: true }).setView([12.9716, 77.5946], 12);
-L.tileLayer('https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png', {
-  maxZoom: 19, attribution: '&copy; OpenStreetMap contributors'
-}).addTo(map);
+const markers = new Map();
+const mapplsTrails = [];
 
-const markers = new Map();   // deviceId -> L.Marker
-const trailLayer = L.layerGroup().addTo(map);
 let selected = null;
+
+function initializeOpenStreetMap() {
+  mapProvider = 'osm';
+
+  map = L.map('map', {
+    zoomControl: true
+  }).setView([12.9716, 77.5946], 12);
+
+  L.tileLayer(
+    'https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png',
+    {
+      maxZoom: 19,
+      attribution: '&copy; OpenStreetMap contributors'
+    }
+  ).addTo(map);
+
+  trailLayer = L.layerGroup().addTo(map);
+}
+
+async function initializeMap() {
+  await loadMapProvider();
+
+  if (
+    document.getElementById('mapPill').textContent === 'Mappls SDK' &&
+    typeof window.mappls?.Map === 'function'
+  ) {
+    try {
+      map = new mappls.Map('map', {
+        center: [12.9716, 77.5946],
+        zoom: 12
+      });
+
+      await new Promise((resolve, reject) => {
+
+  const timer = setTimeout(() => {
+    reject(new Error('Mappls map loading timed out'));
+  }, 15000);
+
+  map.addListener('load', () => {
+    clearTimeout(timer);
+    resolve();
+  });
+});
+
+      mapProvider = 'mappls';
+
+      document.getElementById('mapPill').textContent =
+        'Mappls Maps';
+
+      return;
+
+    } catch (error) {
+      console.warn('Mappls initialization failed:', error);
+
+      if (map && typeof map.remove === 'function') {
+        map.remove();
+      }
+
+      document.getElementById('map').innerHTML = '';
+
+      document.getElementById('mapPill').textContent =
+        'OpenStreetMap fallback';
+    }
+  }
+
+  initializeOpenStreetMap();
+}
 
 const devicesEl = document.getElementById('devices');
 const eventEl = document.getElementById('eventList');
@@ -170,7 +235,7 @@ async function loadDevices() {
         ${d.stale ? 'Offline · last seen ' : 'Live · '}${ageText(d.ageSec)}
         ${d.src ? `<span class="src ${d.src}">${d.src}</span>` : ''}
       </div>`;
-    el.onclick = () => { selected = d.deviceId; drawTrail(d.deviceId); loadDevices(); };
+    el.onclick = () => { selected = d.deviceId; drawTrail(d.deviceId, true); loadDevices(); };
     devicesEl.appendChild(el);
 
     if (d.lat != null && d.lon != null) upsertMarker(d);
@@ -178,8 +243,63 @@ async function loadDevices() {
 }
 
 function upsertMarker(d) {
+
+  if (mapProvider === 'mappls') {
+
+    const position = {
+      lat: d.lat,
+      lng: d.lon
+    };
+
+    const color = d.stale ? '#6e7b8b' : '#3fb950';
+
+    const icon = 'data:image/svg+xml;charset=UTF-8,' +
+      encodeURIComponent(
+        `<svg xmlns="http://www.w3.org/2000/svg"
+              width="20" height="20">
+          <circle cx="10" cy="10" r="7"
+                  fill="${color}"
+                  stroke="white"
+                  stroke-width="2"/>
+        </svg>`
+      );
+
+    if (markers.has(d.deviceId)) {
+
+      const m = markers.get(d.deviceId);
+
+      m.setPosition(position);
+      m.setIcon(icon);
+      m.setPopup(popupHtml(d));
+
+    } else {
+
+      const m = new mappls.Marker({
+        map: map,
+        position: position,
+        icon: icon,
+        width: 20,
+        height: 20,
+        popupHtml: popupHtml(d)
+      });
+
+      m.addListener('click', () => {
+        selected = d.deviceId;
+        drawTrail(d.deviceId, true);
+        loadDevices();
+      });
+
+      markers.set(d.deviceId, m);
+    }
+
+    return;
+  }
+
+  // Existing OpenStreetMap functionality
+
   const pos = [d.lat, d.lon];
   const stale = d.stale;
+
   const style = {
     radius: 7,
     color: stale ? '#6e7b8b' : '#3fb950',
@@ -189,58 +309,179 @@ function upsertMarker(d) {
   };
 
   if (markers.has(d.deviceId)) {
+
     const m = markers.get(d.deviceId);
+
     m.setLatLng(pos);
     m.setStyle(style);
     m.setPopupContent(popupHtml(d));
+
   } else {
+
     const m = L.circleMarker(pos, style).addTo(map);
+
     m.bindPopup(popupHtml(d));
-    m.on('click', () => { selected = d.deviceId; drawTrail(d.deviceId); loadDevices(); });
+
+    m.on('click', () => {
+      selected = d.deviceId;
+      drawTrail(d.deviceId, true);
+      loadDevices();
+    });
+
     markers.set(d.deviceId, m);
   }
 }
-
 function popupHtml(d) {
   return `<strong>${escapeHtml(d.name)}</strong><br>
     ${d.stale ? 'Offline' : 'Live'} · ${ageText(d.ageSec)}<br>
     ${d.speed != null ? d.speed.toFixed(0) + ' km/h<br>' : ''}
     <span style="color:#8b9bad">${d.lat.toFixed(5)}, ${d.lon.toFixed(5)}</span>`;
 }
+let trailRequestId = 0;
 
-/* ------------------------------------------------------------------ trail */
-async function drawTrail(deviceId) {
-  trailLayer.clearLayers();
+async function drawTrail(deviceId, autoFit = false) {
+
+  const requestId = ++trailRequestId;
+
   let data;
+
   try {
-    const res = await fetch(`/api/devices/${encodeURIComponent(deviceId)}/trail?minutes=180`);
+
+    const res = await fetch(
+      `/api/devices/${encodeURIComponent(deviceId)}/trail?minutes=180`
+    );
+
     data = await res.json();
-  } catch { return; }
+
+  } catch {
+    return;
+  }
+
+  if (requestId !== trailRequestId) return;
+
+  // Mappls route rendering
+
+  if (mapProvider === 'mappls') {
+
+    for (const line of mapplsTrails) {
+
+      mappls.remove({
+        map: map,
+        layer: line
+      });
+    }
+
+    mapplsTrails.length = 0;
+
+    for (const seg of data.segments) {
+
+      if (seg.points.length < 2) continue;
+
+      const path = seg.points.map(p => ({
+        lat: p.lat,
+        lng: p.lon
+      }));
+
+      const options = {
+        map: map,
+        path: path,
+        strokeColor: seg.precededByGap
+          ? '#d29922'
+          : '#58a6ff',
+        strokeWeight: 4,
+        strokeOpacity: 0.85,
+        fitbounds: false
+      };
+
+      if (seg.precededByGap) {
+
+        options.dasharray = [2, 3];
+
+        options.popupHtml =
+          `No data until ${timeText(seg.points[0].ts)}
+           — gap in tracking`;
+      }
+
+      const line = new mappls.Polyline(options);
+
+      mapplsTrails.push(line);
+    }
+
+    const all = data.segments.flatMap(s => s.points);
+
+    if (autoFit && all.length) {
+
+      const bounds = L.latLngBounds(
+        all.map(p => [p.lat, p.lon])
+      );
+
+      map.fitBounds([
+        [
+          bounds.getSouthWest().lng,
+          bounds.getSouthWest().lat
+        ],
+        [
+          bounds.getNorthEast().lng,
+          bounds.getNorthEast().lat
+        ]
+      ], {
+        padding: 40,
+        maxZoom: 16
+      });
+    }
+
+    return;
+  }
+
+  // Existing OpenStreetMap route rendering
+
+  trailLayer.clearLayers();
 
   for (const seg of data.segments) {
-    if (seg.points.length < 2) continue;
-    const latlngs = seg.points.map(p => [p.lat, p.lon]);
 
-    // A segment that follows an outage is dashed and labelled, never drawn as a
-    // straight solid line pretending the vehicle was tracked across the gap.
+    if (seg.points.length < 2) continue;
+
+    const latlngs = seg.points.map(
+      p => [p.lat, p.lon]
+    );
+
     const line = L.polyline(latlngs, {
-      color: seg.precededByGap ? '#d29922' : '#58a6ff',
+      color: seg.precededByGap
+        ? '#d29922'
+        : '#58a6ff',
       weight: 4,
       opacity: .85,
-      dashArray: seg.precededByGap ? '6 10' : null
+      dashArray: seg.precededByGap
+        ? '6 10'
+        : null
     }).addTo(trailLayer);
 
     if (seg.precededByGap) {
+
       const first = seg.points[0];
+
       line.bindTooltip(
         `No data until ${timeText(first.ts)} — gap in tracking`,
-        { permanent: false, direction: 'top' }
+        {
+          permanent: false,
+          direction: 'top'
+        }
       );
     }
   }
 
   const all = data.segments.flatMap(s => s.points);
-  if (all.length) map.fitBounds(all.map(p => [p.lat, p.lon]), { padding: [40, 40], maxZoom: 16 });
+
+  if (autoFit && all.length) {
+
+    map.fitBounds(
+      all.map(p => [p.lat, p.lon]),
+      {
+        padding: [40, 40],
+        maxZoom: 16
+      }
+    );
+  }
 }
 
 /* ------------------------------------------------------------------ events */
@@ -272,7 +513,7 @@ function connect() {
     let msg; try { msg = JSON.parse(ev.data); } catch { return; }
     if (msg.type === 'fix') {
       loadDevices();
-      if (msg.deviceId === selected) drawTrail(msg.deviceId);
+      if (msg.deviceId === selected) drawTrail(msg.deviceId, false);
     } else {
       loadEvents();
     }
@@ -283,10 +524,20 @@ function escapeHtml(s) {
   return String(s).replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
 }
 
-loadDevices();
-loadEvents();
-connect();
-setInterval(loadDevices, 10000);   // staleness keeps moving even when nothing arrives
+async function startDashboard() {
+
+  await initializeMap();
+
+  loadDevices();
+  loadEvents();
+  connect();
+
+  setInterval(loadDevices, 10000);
+}
+
+startDashboard().catch(error => {
+  console.error('Dashboard startup failed:', error);
+});   // staleness keeps moving even when nothing arrives
 </script>
 </body>
 </html>

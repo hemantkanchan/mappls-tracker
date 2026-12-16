@@ -1,5 +1,6 @@
-package in.ac.mite.tracker
+﻿package `in`.ac.mite.tracker
 
+import android.util.Log
 import org.json.JSONArray
 import org.json.JSONObject
 import java.io.IOException
@@ -9,9 +10,12 @@ import java.net.URL
 /** Plain HttpURLConnection so the app needs no networking library. */
 object Api {
 
+    private const val TAG = "MapplsTracker.Api"
+
     data class EnrollResult(val deviceId: String, val token: String, val name: String)
 
     fun enroll(serverUrl: String, name: String): EnrollResult {
+        Log.d(TAG, "Enrolling device name: $name at server: $serverUrl")
         val conn = open("$serverUrl/api/devices")
         try {
             val body = JSONObject().put("name", name).toString()
@@ -19,14 +23,20 @@ object Api {
 
             val code = conn.responseCode
             val text = readBody(conn)
+            Log.d(TAG, "Enroll response HTTP code: $code")
             if (code !in 200..299) throw IOException("HTTP $code: $text")
 
             val json = JSONObject(text)
+            val deviceId = json.getString("deviceId")
+            Log.d(TAG, "Enrollment successful for deviceId prefix: ${deviceId.take(8)}")
             return EnrollResult(
-                deviceId = json.getString("deviceId"),
+                deviceId = deviceId,
                 token = json.getString("token"),
                 name = json.getString("name")
             )
+        } catch (e: Exception) {
+            Log.e(TAG, "Enrollment failed: ${e.message}", e)
+            throw e
         } finally {
             conn.disconnect()
         }
@@ -36,6 +46,7 @@ object Api {
     fun postFixes(prefs: Prefs, fixes: List<Fix>): Boolean {
         if (fixes.isEmpty()) return true
 
+        Log.d(TAG, "Posting batch of ${fixes.size} fixes to server")
         val conn = open("${prefs.serverUrl}/api/fixes")
         conn.setRequestProperty("X-Device-Id", prefs.deviceId)
         conn.setRequestProperty("X-Device-Token", prefs.token)
@@ -58,8 +69,10 @@ object Api {
 
             val code = conn.responseCode
             readBody(conn)
+            Log.d(TAG, "Post fixes HTTP response code: $code for batch size ${fixes.size}")
             code in 200..299
         } catch (e: IOException) {
+            Log.e(TAG, "Post fixes network error: ${e.message}")
             false
         } finally {
             conn.disconnect()
