@@ -150,3 +150,6 @@ through that SDK, not through a public push endpoint.
   off switch. The app shows a permanent notification for this reason.
 
 build 2026-12-11.1
+
+
+currently in IPV4 ,may need to swift to Ipv6
